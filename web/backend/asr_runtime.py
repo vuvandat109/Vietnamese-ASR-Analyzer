@@ -197,20 +197,26 @@ def convert_to_wav_16k_mono(audio_path: Path) -> Path:
 _inference_lock = Lock()
 
 
-def transcribe_samples(samples, preview=False):
+def transcribe_samples(samples, preview=False, offset=0):
+    from word_review import word_details
     import numpy as np
     import torch
 
     if len(samples) < 1600 or np.max(np.abs(samples)) < 0.001:
-        return ""
+        return {"raw": "", "words": []}
     with _inference_lock, torch.inference_mode():
         bundle = get_model("wav2vec2")
         processor = bundle["processor"]
         inputs = processor(samples, sampling_rate=TARGET_SAMPLE_RATE, return_tensors="pt")
         logits = bundle["model"](**inputs.to(bundle["device"])).logits
-        if not preview and bundle["decoder"] is not None:
-            return bundle["decoder"].decode(logits[0].float().log_softmax(-1).cpu().numpy()).strip()
-        return processor.batch_decode(logits.argmax(-1).cpu())[0].strip()
+        if preview:
+            return {"raw": processor.batch_decode(logits.argmax(-1).cpu())[0].strip(), "words": []}
+        probs = logits[0].float().log_softmax(-1).cpu().numpy()
+        lm = bundle["decoder"]
+        text = lm.decode(probs) if lm else processor.batch_decode(logits.argmax(-1).cpu())[0]
+        text = " ".join(text.split())
+        return {"raw": text, "words": word_details(text, probs, processor.tokenizer, lm,
+                len(samples) / TARGET_SAMPLE_RATE, offset)}
 
 
 def segments(audio):
@@ -249,7 +255,8 @@ def transcribe_parts(path):
             if not len(audio):
                 raise ValueError("Tệp không có âm thanh.")
             for samples, fraction in segments(audio):
-                yield {"raw": transcribe_samples(samples), "progress": fraction}
+                offset = (audio.tell() - len(samples)) / TARGET_SAMPLE_RATE
+                yield {**transcribe_samples(samples, offset=offset), "progress": fraction}
     finally:
         wav.unlink(missing_ok=True)
 

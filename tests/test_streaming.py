@@ -32,7 +32,7 @@ def test_chunk_boundaries():
 
 
 def test_live(monkeypatch):
-    monkeypatch.setattr(streaming, "transcribe_samples", lambda s, preview: "draft" if preview else "done")
+    monkeypatch.setattr(streaming, "transcribe_samples", lambda s, preview: {"raw": "draft" if preview else "done", "words": []})
     url = "/api/v1/asr/live"
     assert client.post(url, content=b"x").status_code == 400
     assert client.post(url, content=bytes(400000)).status_code == 413

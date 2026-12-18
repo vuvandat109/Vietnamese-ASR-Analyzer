@@ -59,6 +59,9 @@ function Wave({ stream }) {
 export default function AudioInput({
   busy,
   onFile,
+  onStarted,
+  playerRef,
+  initialFile,
   onSubmit,
   onError,
   onRecording,
@@ -68,12 +71,12 @@ export default function AudioInput({
   progress,
   onCancel,
 }) {
-  const [mode, setMode] = useState('record')
+  const [mode, setMode] = useState(initialFile ? 'upload' : 'record')
   const [stream, setStream] = useState(null)
   const [paused, setPaused] = useState(false)
   const [seconds, setSeconds] = useState(0)
-  const [file, setFile] = useState(null)
-  const [url, setUrl] = useState('')
+  const [file, setFile] = useState(initialFile)
+
   const [asking, setAsking] = useState(false)
   const [drag, setDrag] = useState(false)
   const live = useRef(null)
@@ -98,29 +101,32 @@ export default function AudioInput({
     const timer = setInterval(() => setSeconds((n) => n + 1), 1000)
     return () => clearInterval(timer)
   }, [stream, paused])
-  useEffect(
-    () => () => {
-      if (url) URL.revokeObjectURL(url)
-    },
-    [url],
-  )
+  useEffect(() => {
+    if (!file) return
+    const src = URL.createObjectURL(file)
+    const el = playerRef.current
+    el.src = src
+    return () => {
+      el.pause()
+      URL.revokeObjectURL(src)
+    }
+  }, [file, playerRef])
 
-  function select(next) {
+  function select(next, recorded = false) {
     if (busy || !next) return
     if (
-      !/\.(wav|mp3|m4a|ogg|webm|aac|flac)$/i.test(next.name) ||
+      !/\.(wav|mp3|m4a|ogg|webm|aac|mp4|flac)$/i.test(next.name) ||
       !next.size ||
       next.size > 512 * 1024 ** 2
     ) {
       onError(
-        'Hãy chọn file âm thanh hợp lệ, dung lượng tối đa 512 MB · 4 giờ.',
+        'Hãy chọn tệp âm thanh hoặc MP4 hợp lệ, dung lượng tối đa 512 MB · 4 giờ.',
       )
       return
     }
     onError('')
-    onFile(true)
+    if (!onFile(next, recorded)) return
     setFile(next)
-    setUrl(URL.createObjectURL(next))
   }
 
   async function start() {
@@ -175,9 +181,10 @@ export default function AudioInput({
         setStream(null)
         setPaused(false)
         onRecording(false)
-        select(new File(chunks, 'Ban-ghi.' + ext, { type: rec.mimeType }))
+        select(new File(chunks, 'Ban-ghi.' + ext, { type: rec.mimeType }), true)
       }
       rec.start(1000)
+      onStarted()
       setStream(mic)
       setSeconds(0)
     } catch {
@@ -231,16 +238,16 @@ export default function AudioInput({
               title="Bỏ tệp"
               disabled={busy}
               onClick={() => {
-                onFile(false)
+                if (!onFile(null)) return
                 setFile(null)
-                setUrl('')
+
                 setSeconds(0)
               }}
             >
               <Trash2 />
             </button>
           </div>
-          <audio controls src={url} />
+          <audio controls ref={playerRef} preload="metadata" />
           {progress !== null && (
             <div className="progress" role="status">
               <progress max="100" value={progress} />
@@ -283,7 +290,7 @@ export default function AudioInput({
           <UploadCloud />
           <b>Kéo thả hoặc chọn tệp</b>
           <small>
-            MP3, WAV, M4A, FLAC, OGG, AAC, WebM
+            MP3, WAV, M4A, FLAC, OGG, AAC, WebM, MP4
             <br />
             Tối đa 512 MB · 4 giờ
           </small>
@@ -335,7 +342,11 @@ export default function AudioInput({
                 </button>
               </>
             ) : (
-              <button className="primary" onClick={start} disabled={asking}>
+              <button
+                className="primary"
+                onClick={start}
+                disabled={asking || busy}
+              >
                 <Mic />
                 {asking ? 'Đang xin quyền…' : 'Bắt đầu ghi âm'}
               </button>
@@ -347,7 +358,7 @@ export default function AudioInput({
         hidden
         ref={picker}
         type="file"
-        accept=".wav,.mp3,.m4a,.ogg,.webm,.aac,.flac"
+        accept=".wav,.mp3,.m4a,.ogg,.webm,.aac,.flac,.mp4"
         onChange={(e) => {
           select(e.target.files[0])
           e.target.value = ''

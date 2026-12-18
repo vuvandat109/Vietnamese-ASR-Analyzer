@@ -1,6 +1,11 @@
+import { readReference } from './referenceFile'
+import Report from './Report'
+import Library from './Library'
+import { subtitles } from './subtitles'
 import { transcribeFile } from './speech'
 import { useRef, useState } from 'react'
 import {
+  FileUp,
   AudioLines,
   CircleHelp,
   RotateCcw,
@@ -23,22 +28,6 @@ import './App.css'
 const api =
   import.meta.env.VITE_API_URL ||
   (import.meta.env.DEV ? 'http://127.0.0.1:8000' : location.origin)
-const types = {
-  substitution: 'Sai từ',
-  extra_word: 'Thừa từ',
-  missing_word: 'Thiếu từ',
-  merge_word: 'Gộp từ',
-  split_word: 'Tách từ',
-}
-const labels = {
-  initial_consonant_error: 'Âm đầu',
-  final_consonant_error: 'Âm cuối',
-  nucleus_error: 'Âm chính',
-  tone_error: 'Thanh điệu',
-}
-const percent = (value) =>
-  (value * 100).toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + '%'
-
 async function post(route, body) {
   const res = await fetch(api + '/api/v1/asr/' + route, {
     method: 'POST',
@@ -54,80 +43,47 @@ async function post(route, body) {
   return data
 }
 
-function Report({ data }) {
-  const mistakes = data.word_analysis.filter((w) => w.type !== 'equal')
-  return (
-    <div className="report">
-      <div className="metrics">
-        <span>
-          Tỷ lệ lỗi từ (WER) <b>{percent(data.wer)}</b>
-        </span>
-        <span>
-          Tỷ lệ lỗi ký tự (CER) <b>{percent(data.cer)}</b>
-        </span>
-      </div>
-      {mistakes.length ? (
-        <>
-          <h3>Đối chiếu từng từ</h3>
-          <p className="diff">
-            {data.word_analysis.map((w, i) => (
-              <span className={w.type} key={i}>
-                {w.type === 'equal' ? (
-                  w.reference
-                ) : (
-                  <>
-                    {w.prediction && <del>{w.prediction}</del>}{' '}
-                    {w.reference && <ins>{w.reference}</ins>}
-                  </>
-                )}{' '}
-              </span>
-            ))}
-          </p>
-          <small>Gạch đỏ là phần cần bỏ. Màu xanh là từ chuẩn cần thêm.</small>
-          <div className="table">
-            <table>
-              <thead>
-                <tr>
-                  <th>Bản chép</th>
-                  <th>Văn bản chuẩn</th>
-                  <th>Loại lỗi</th>
-                  <th>Thành phần khác nhau</th>
-                </tr>
-              </thead>
-              <tbody>
-                {mistakes.map((w, i) => (
-                  <tr key={i}>
-                    <td>{w.prediction || '—'}</td>
-                    <td>{w.reference || '—'}</td>
-                    <td>{types[w.type]}</td>
-                    <td>
-                      {w.errors
-                        .map((e) => labels[e])
-                        .filter(Boolean)
-                        .join(', ') || '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      ) : (
-        <p>Hai văn bản khớp sau khi chuẩn hóa.</p>
-      )}
-    </div>
-  )
-}
-
 export default function App() {
   const [text, setText] = useState('')
   const [original, setOriginal] = useState(null)
   const [reference, setReference] = useState('')
+  const picker = useRef(null)
+  const notice = useRef(null)
+  function showCompareError(message) {
+    setCompareError(message)
+    requestAnimationFrame(() =>
+      notice.current?.scrollIntoView({ block: 'nearest' }),
+    )
+  }
+  const [importing, setImporting] = useState(false)
+  const [compareError, setCompareError] = useState('')
   const [report, setReport] = useState(null)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [recording, setRecording] = useState(false)
-  const [hasFile, setHasFile] = useState(false)
+  const [file, setFile] = useState(null)
+  const hasFile = !!file
+  const [words, setWords] = useState([])
+  const playerRef = useRef(null)
+  const mapped =
+    words.length > 0 &&
+    !recording &&
+    !status &&
+    words.map((w) => w.corrected || w.text).join(' ') === text
+  function restore(item) {
+    if (
+      (text || file || reference) &&
+      !confirm('Mở phiên đã lưu và thay nội dung hiện tại?')
+    )
+      return false
+    setFile(item.file)
+    setWords(item.words)
+    setReference(item.reference)
+    setOriginal(item.original)
+    edit(item.text)
+    setSession((n) => n + 1)
+    return true
+  }
   const [session, setSession] = useState(0)
   const [copied, setCopied] = useState(false)
   const help = useRef(null)
@@ -137,7 +93,8 @@ export default function App() {
   const controller = useRef(null)
   const editor = useRef(null)
   const [progress, setProgress] = useState(null)
-  function preview(value) {
+  function preview(value, aligned = []) {
+    setWords(aligned)
     setText(value)
     setOriginal(value)
     setCopied(false)
@@ -147,9 +104,56 @@ export default function App() {
       if (el) el.scrollTop = el.scrollHeight
     })
   }
-  const busy = !!status
+  const busy = !!status || importing
+  function clearTranscript() {
+    edit('')
+    setOriginal(null)
+    setWords([])
+  }
+  function changeAudio(next, recorded = false) {
+    if (!recorded) {
+      if (
+        text.trim() &&
+        !confirm(
+          next
+            ? 'Xóa bản chép hiện tại để chọn tệp mới?'
+            : 'Bỏ tệp và xóa bản chép hiện tại?',
+        )
+      )
+        return false
+      clearTranscript()
+    }
+    setFile(next)
+    return true
+  }
+  function changeReference(value) {
+    setReference(value)
+    setReport(null)
+    setError('')
+    setCompareError('')
+  }
+  async function importFile(event) {
+    const input = event.target
+    const doc = input.files[0]
+    input.value = ''
+    if (!doc) return
+    setImporting(true)
+    try {
+      const value = await readReference(doc)
+      if (
+        !reference.trim() ||
+        confirm('Thay văn bản chuẩn hiện tại bằng nội dung tệp?')
+      )
+        changeReference(value)
+    } catch (err) {
+      showCompareError(err.message)
+    } finally {
+      setImporting(false)
+    }
+  }
   const empty = !text.trim()
   function edit(value) {
+    setCompareError('')
     setText(value)
     setReport(null)
     setCopied(false)
@@ -164,7 +168,8 @@ export default function App() {
     edit('')
     setReference('')
     setOriginal(null)
-    setHasFile(false)
+    setFile(null)
+    setWords([])
     setSession(session + 1)
     menu.current.open = false
   }
@@ -183,6 +188,7 @@ export default function App() {
       return
     const body = new FormData()
     setError('')
+    setCompareError('')
     setStatus(file ? 'transcribe' : 'compare')
     try {
       if (file) {
@@ -192,9 +198,9 @@ export default function App() {
           api,
           file,
           controller.current.signal,
-          (value, fraction) => {
+          (value, fraction, aligned) => {
             setProgress(Math.floor(fraction * 100))
-            if (value) preview(value)
+            if (value) preview(value, aligned)
           },
         )
         if (!output)
@@ -208,12 +214,13 @@ export default function App() {
         requestAnimationFrame(() =>
           result.current?.scrollIntoView({
             behavior: 'smooth',
-            block: 'nearest',
+            block: 'start',
           }),
         )
       }
     } catch (err) {
-      setError(
+      const showError = file ? setError : showCompareError
+      showError(
         err.name === 'AbortError'
           ? 'Đã dừng xử lý. Nội dung đang hiển thị được giữ lại.'
           : err instanceof TypeError
@@ -235,6 +242,12 @@ export default function App() {
             </i>
             Viet<span>Voice</span>
           </div>
+          <Library
+            disabled={busy || recording}
+            snapshot={{ text, original, reference, file, words }}
+            restore={restore}
+            onError={setError}
+          />
           <button className="help" onClick={() => help.current.showModal()}>
             <CircleHelp />
             Hướng dẫn
@@ -278,7 +291,10 @@ export default function App() {
               empty ||
               confirm('Thay bản chép hiện tại khi nhận được lời nói mới?')
             }
-            onFile={setHasFile}
+            playerRef={playerRef}
+            initialFile={file}
+            onFile={changeAudio}
+            onStarted={clearTranscript}
             onSubmit={run}
             busy={busy}
             onError={setError}
@@ -319,13 +335,15 @@ export default function App() {
                   {Object.entries({
                     docx: 'Word (.docx)',
                     txt: 'Văn bản (.txt)',
+                    ...(mapped ? { srt: 'Phụ đề (.srt)' } : {}),
                     pdf: 'In / Lưu PDF',
                   }).map(([type, label]) => (
                     <button
                       key={type}
                       onClick={() => {
                         menu.current.open = false
-                        downloadText(text, type)
+                        if (type === 'srt') subtitles(words)
+                        else downloadText(text, type)
                       }}
                     >
                       {label}
@@ -356,7 +374,10 @@ export default function App() {
               {original !== null && text !== original && (
                 <button
                   disabled={busy || recording}
-                  onClick={() => edit(original)}
+                  onClick={() => {
+                    setWords(words.map((w) => ({ ...w, corrected: null })))
+                    edit(original)
+                  }}
                 >
                   <RotateCcw />
                   Khôi phục bản gốc
@@ -366,22 +387,56 @@ export default function App() {
           </section>
         </div>
         <section className="panel compare">
-          <h2>
-            <TextSearch />
-            Phân tích lỗi
-          </h2>
-          <p>Nhập lời nói chính xác để đối chiếu với bản chép hiện tại.</p>
+          <div className="referenceHead row">
+            <h2>
+              <TextSearch />
+              Phân tích lỗi
+            </h2>
+            <button
+              className="outline"
+              disabled={busy || recording}
+              onClick={() => picker.current.click()}
+            >
+              <FileUp />
+              {importing ? 'Đang đọc…' : 'Nhập Word / TXT'}
+            </button>
+            <input
+              hidden
+              type="file"
+              accept=".docx,.txt"
+              aria-label="Chọn văn bản chuẩn"
+              ref={picker}
+              onChange={importFile}
+            />
+          </div>
+          <p>
+            Nhập lời nói chuẩn hoặc chọn tệp .docx, .txt (tối đa 10 MB). Dùng
+            dấu chấm, chấm hỏi, chấm than hoặc xuống dòng để tách câu.
+          </p>
           <textarea
             aria-label="Văn bản chuẩn"
             readOnly={busy}
             value={reference}
-            onChange={(e) => {
-              setReference(e.target.value)
-              setReport(null)
-              setError('')
-            }}
+            onChange={(e) => changeReference(e.target.value)}
             placeholder="Nhập hoặc dán văn bản chuẩn…"
           />
+          <small className="referenceCount">
+            {reference.trim()
+              ? reference.trim().split(/\s+/).length.toLocaleString('vi-VN')
+              : 0}{' '}
+            từ chuẩn · Tối đa 20.000 từ và 150.000 ký tự mỗi ô
+          </small>
+          {compareError && (
+            <div role="alert" ref={notice}>
+              {compareError}
+              <button
+                aria-label="Đóng lỗi đối chiếu"
+                onClick={() => setCompareError('')}
+              >
+                <X />
+              </button>
+            </div>
+          )}
           <div className="row compareFoot">
             <small>
               {original !== null && text !== original
@@ -424,12 +479,19 @@ export default function App() {
           giờ). Giữ trang mở trong khi xử lý.
         </p>
         <p>
-          Sửa bản chép trực tiếp. Dùng Xuất tệp để lưu Word, TXT hoặc chọn Lưu
-          dưới dạng PDF trong hộp thoại in.
+          Sau khi nhận dạng, bạn có thể sửa trực tiếp trong ô Bản chép hoặc khôi
+          phục bản gốc.
+        </p>
+        <p>
+          Chọn Lưu trên máy để lưu cả tệp trong trình duyệt. Xuất SRT khi bản
+          chép còn khớp với mốc thời gian. Dùng Xuất tệp để lưu Word, TXT hoặc
+          chọn Lưu dưới dạng PDF trong hộp thoại in.
         </p>
         <p>
           Để kiểm tra mô hình, giữ bản chép gốc và nhập đúng lời người nói vào ô
-          văn bản chuẩn. Bạn cũng có thể dán hai đoạn văn để đối chiếu.
+          văn bản chuẩn. Có thể nhập Word (.docx) hoặc TXT. Bản chép được căn
+          theo câu chuẩn kể cả khi không có dấu câu. Từ thừa ở giữa hai câu được
+          tính vào câu trước.
         </p>
         <p>
           WER đo lỗi theo từ cách nhau bởi khoảng trắng. CER đo lỗi theo ký tự.

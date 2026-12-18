@@ -18,6 +18,7 @@ import unicodedata
 from difflib import SequenceMatcher
 
 import jiwer
+from rapidfuzz.distance import Levenshtein
 
 from vietnamese_phoneme import analyze_word
 
@@ -49,13 +50,8 @@ def normalize_sentence(text: Optional[str]) -> str:
     if not text:
         return ""
 
-    result = []
-    for word in text.split():
-        word = normalize_word(word)
-        if word:
-            result.append(word)
-
-    return " ".join(result)
+    normalized = unicodedata.normalize("NFC", text).lower()
+    return " ".join(re.findall(r"[^\W_]+", normalized))
 
 
 # =====================================================
@@ -98,82 +94,63 @@ def similarity(a: str, b: str) -> float:
 # WORD ALIGNMENT DP
 # =====================================================
 
+def aligned_tokens(ref, hyp):
+    # Trace back from the end, preserving the previous tie order for fused words.
+    rows = []
+    for op, a, b, c, d in Levenshtein.opcodes(ref[::-1], hyp[::-1]):
+        kind = {"replace": "substitution", "equal": "equal",
+                "insert": "extra_word", "delete": "missing_word"}[op]
+        for i in range(max(b-a, d-c)):
+            rows.append({"type": kind,
+                         "reference": ref[-a-i-1] if a+i < b else "",
+                         "prediction": hyp[-c-i-1] if c+i < d else ""})
+    return rows[::-1]
+
+
 def word_alignment(reference: Optional[str], prediction: Optional[str]) -> List[Dict[str, str]]:
-    if reference is None:
-        reference = ""
-    if prediction is None:
-        prediction = ""
-
-    ref = [normalize_word(x) for x in reference.split() if normalize_word(x)]
-    hyp = [normalize_word(x) for x in prediction.split() if normalize_word(x)]
-
-    m = len(ref)
-    n = len(hyp)
-
-    dp = [[0] * (n + 1) for _ in range(m + 1)]
-
-    for i in range(m + 1):
-        dp[i][0] = i
-    for j in range(n + 1):
-        dp[0][j] = j
-
-    for i in range(1, m + 1):
-        for j in range(1, n + 1):
-            cost = 0 if ref[i - 1] == hyp[j - 1] else 1
-            dp[i][j] = min(
-                dp[i - 1][j] + 1,
-                dp[i][j - 1] + 1,
-                dp[i - 1][j - 1] + cost,
-            )
-
-    result = []
-    i = m
-    j = n
-
-    while i > 0 or j > 0:
-        if i > 0 and j > 0 and ref[i - 1] == hyp[j - 1]:
-            result.append({
-                "type": "equal",
-                "reference": ref[i - 1],
-                "prediction": hyp[j - 1],
-            })
-            i -= 1
-            j -= 1
-
-        elif i > 0 and j > 0 and dp[i][j] == dp[i - 1][j - 1] + 1:
-            result.append({
-                "type": "substitution",
-                "reference": ref[i - 1],
-                "prediction": hyp[j - 1],
-            })
-            i -= 1
-            j -= 1
-
-        elif i > 0 and dp[i][j] == dp[i - 1][j] + 1:
-            result.append({
-                "type": "missing_word",
-                "reference": ref[i - 1],
-                "prediction": "",
-            })
-            i -= 1
-
-        else:
-            result.append({
-                "type": "extra_word",
-                "reference": "",
-                "prediction": hyp[j - 1],
-            })
-            j -= 1
-
-    result.reverse()
-
-    return post_process_alignment(result)
+    ref = normalize_sentence(reference).split()
+    hyp = normalize_sentence(prediction).split()
+    return post_process_alignment(aligned_tokens(ref, hyp))
 
 
-# =====================================================
-# POST PROCESS ALIGNMENT
-# MERGE / SPLIT WORD
-# =====================================================
+def compare_document(reference, prediction):
+    # Align globally before assigning words to reference sentences. Insertions
+    # on a boundary stay with the preceding sentence, except at the very start.
+    ref = normalize_sentence(reference)
+    hyp = normalize_sentence(prediction)
+    ref_words = ref.split()
+    rows = aligned_tokens(ref_words, hyp.split())
+    sentences, details, groups = [], [], []
+    cursor = 0
+    for raw in re.split(r"(?<!\d)[.!?…]+|[.!?…]+(?!\d)|[\r\n]+", reference):
+        line = normalize_sentence(raw)
+        if not line:
+            continue
+        size = len(line.split())
+        start = cursor
+        remaining = size
+        while cursor < len(rows) and (remaining or not rows[cursor]["reference"]):
+            remaining -= bool(rows[cursor]["reference"])
+            cursor += 1
+        chunk = rows[start:cursor]
+        actual = " ".join(r["prediction"] for r in chunk if r["prediction"])
+        edits = sum(r["type"] != "equal" for r in chunk)
+        grouped = post_process_alignment(chunk)
+        offset = len(details)
+        groups.extend(grouped)
+        details.extend(analyze_sentence_phoneme(grouped))
+        sentences.append({"reference": line, "prediction": actual,
+                          "start": offset, "end": len(details), "edits": edits,
+                          "wer": round(edits / size, 4),
+                          "cer": round(Levenshtein.distance(line, actual) / len(line), 4)})
+    edits = sum(r["type"] != "equal" for r in rows)
+    return {"audio": "", "ground_truth": reference, "prediction": prediction,
+            "wer": round(edits / len(ref_words), 4),
+            "cer": round(Levenshtein.distance(ref, hyp) / len(ref), 4),
+            "status": "Sai" if edits else "Đúng",
+            "errors": unique_order([e for r in details if r["type"] != "equal" for e in r["errors"]]),
+            "word_analysis": details, "alignment": groups, "sentences": sentences}
+
 
 def post_process_alignment(alignment: List[Dict[str, str]]) -> List[Dict[str, str]]:
     result = []
@@ -244,6 +221,19 @@ def post_process_alignment(alignment: List[Dict[str, str]]) -> List[Dict[str, st
         # SPLIT WORD
         # ví dụ: abc -> a bc
         # =====================================
+
+        # Backtracking can place the extra token before the substitution.
+        if (i + 1 < len(alignment) and current["type"] == "extra_word"
+                and alignment[i + 1]["type"] == "substitution"):
+            following = alignment[i + 1]
+            if current["prediction"] + following["prediction"] == following["reference"]:
+                result.append({
+                    "type": "split_word",
+                    "reference": following["reference"],
+                    "prediction": current["prediction"] + " " + following["prediction"],
+                })
+                i += 2
+                continue
 
         if (
             i + 1 < len(alignment)

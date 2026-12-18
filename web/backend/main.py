@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 
 from audio_analyzer import (
+    compare_document,
     analyze_result,
     normalize_sentence,
     word_alignment,
@@ -363,10 +364,9 @@ def compare_text(reference: str = Form(...), prediction: str = Form(...)):
     hyp = normalize_sentence(prediction)
     if not ref or not hyp:
         raise HTTPException(400, "Cả hai văn bản cần có nội dung ngoài dấu câu.")
-    # Word alignment stores a dynamic programming matrix in memory.
-    if max(len(ref.split()), len(hyp.split())) > 1200:
-        raise HTTPException(413, "Hãy chia văn bản thành từng đoạn tối đa 1.200 từ.")
-    return analyze_result("", reference, prediction)
+    if max(len(reference), len(prediction)) > 150000 or max(len(ref.split()), len(hyp.split())) > 20000:
+        raise HTTPException(413, "Mỗi ô hỗ trợ tối đa 20.000 từ và 150.000 ký tự. Hãy chia văn bản thành các phần nhỏ hơn.")
+    return compare_document(reference, prediction)
 
 
 @app.post("/api/test-audio")

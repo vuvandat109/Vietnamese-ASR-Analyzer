@@ -15,6 +15,7 @@ async function request(url, body, signal) {
 export async function transcribeFile(api, file, signal, update) {
   const res = await request(api + '/api/v1/asr/stream', file, signal)
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  const words = []
   let tail = '',
     text = '',
     progress = 0
@@ -28,7 +29,8 @@ export async function transcribeFile(api, file, signal, update) {
       if (part.error) throw new Error(part.error)
       if (part.raw) text = (text + ' ' + part.raw).trim()
       progress = part.progress
-      update(text, progress)
+      words.push(...(part.words || []))
+      update(text, progress, words)
     }
   }
   if (progress !== 1)
@@ -53,12 +55,14 @@ export async function liveSpeech(api, recorder, update, fail) {
       committed = '',
       running = null,
       failed = false
-    const queue = []
+    const queue = [],
+      aligned = []
+    let ticks = 0
     let preview = null
     async function drain() {
       while (queue.length || preview) {
         const final = queue.length > 0
-        const blocks = final ? queue.shift() : preview
+        const { blocks, offset } = final ? queue.shift() : preview
         if (!final) preview = null
         const pcm = new Int16Array(blocks.length * 800)
         blocks.forEach((block, i) => pcm.set(block, i * 800))
@@ -67,22 +71,26 @@ export async function liveSpeech(api, recorder, update, fail) {
           pcm,
           AbortSignal.any([abort.signal, AbortSignal.timeout(90000)]),
         )
-        const { raw } = await response.json()
+        const { raw, words } = await response.json()
         if (abort.signal.aborted) return
         const text = (committed + ' ' + raw).trim()
-        if (final) committed = text
-        update(text)
+        if (final) {
+          committed = text
+          for (const w of words || [])
+            aligned.push({ ...w, start: w.start + offset, end: w.end + offset })
+        }
+        update(text, aligned)
       }
     }
     function push(final) {
       if (failed || !voice) return
       if (final) {
-        queue.push(frames)
+        queue.push({ blocks: frames, offset: (ticks - frames.length) / 20 })
         preview = null
         frames = []
         voice = false
         quiet = 0
-      } else preview = frames.slice()
+      } else preview = { blocks: frames.slice() }
       if (!running)
         running = drain()
           .catch(() => {
@@ -98,6 +106,7 @@ export async function liveSpeech(api, recorder, update, fail) {
       const rms = Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length)
       quiet = rms < 130 ? quiet + 1 : 0
       if (!quiet) voice = true
+      ticks++
       frames.push(data)
       if (!voice && frames.length > 5) frames.shift()
       if (

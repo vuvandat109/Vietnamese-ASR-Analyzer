@@ -31,7 +31,7 @@ async def live(request: Request, final: bool = False):
     if not pcm or len(pcm) % 2:
         raise HTTPException(400, "Cần PCM 16-bit mono 16 kHz.")
     samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768
-    return {"raw": await run_in_threadpool(transcribe_samples, samples, not final)}
+    return await run_in_threadpool(transcribe_samples, samples, not final)
 
 
 @router.post("/stream")

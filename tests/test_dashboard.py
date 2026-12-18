@@ -147,3 +147,38 @@ def test_production_root_serves_react_html(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
     assert "Wav2Vec2" in response.text
+
+
+def compare(reference, prediction):
+    return client.post("/api/v1/asr/compare", data={"reference": reference, "prediction": prediction})
+
+
+def test_adjacent_punctuation_and_unicode():
+    import unicodedata
+    result = compare("Xin chào,bạn!Đi học.", unicodedata.normalize("NFD","xin chào bạn đi học")).json()
+    assert result["wer"] == result["cer"] == 0
+    assert len(result["sentences"]) == 2
+
+
+def test_missing_sentence_keeps_next_sentence_aligned():
+    result = compare("Xin chào. Tôi đi học!\nHẹn gặp lại.", "xin chào hẹn gặp lại").json()
+    parts = result["sentences"]
+    assert [p["edits"] for p in parts] == [0, 3, 0]
+    assert parts[1]["wer"] == parts[1]["cer"] == 1
+    assert parts[2]["prediction"] == "hẹn gặp lại"
+    assert parts[-1]["end"] == len(result["word_analysis"])
+
+
+def test_extra_word_at_boundary():
+    result = compare("Tầm một tuần ở đây thôi. Xin chào!", "tầm một tuần ở đây thôi à xin chào").json()
+    first, second = result["sentences"]
+    assert first["wer"] == 0.1667 and first["cer"] == 0.087
+    assert second["wer"] == 0
+    assert result["wer"] == 0.125
+
+
+def test_larger_document_and_limit():
+    result = compare("xin chào. " * 900, "xin chào " * 900).json()
+    assert len(result["sentences"]) == 900 and result["wer"] == 0
+    assert compare("a " * 20001, "a").status_code == 413
+    assert compare("a", "a" * 150001).status_code == 413

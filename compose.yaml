@@ -6,6 +6,7 @@ services:
     ports:
       - "127.0.0.1:${ASR_PORT:-8001}:8000"
     environment:
+      PORT: "8000"
       ASR_DATASET_DIR: /app/dataset
       MAX_UPLOAD_MB: "50"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"

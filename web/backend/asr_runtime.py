@@ -3,12 +3,7 @@
 """
 asr_runtime.py
 
-Nhan dang 1 file audio moi bang 3 model:
-- Whisper base
-- PhoWhisper base
-- Wav2Vec2 Vietnamese
-
-Model duoc lazy-load: chi load khi nguoi dung thuc su chon model do.
+Nhan dang tieng Viet bang mot mo hinh Wav2Vec2 CTC.\nModel duoc lazy-load khi nhan audio moi.
 """
 
 import os
@@ -24,27 +19,26 @@ os.environ.setdefault(
     "1"
 )
 
-import librosa
-import numpy as np
-import torch
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("USE_FLAX", "0")
 
-
-WHISPER_MODEL_NAME = "base"
-PHOWHISPER_MODEL_ID = "vinai/PhoWhisper-base"
 WAV2VEC2_MODEL_ID = "khanhld/wav2vec2-base-vietnamese-160h"
+VIMD_DIR = Path(__file__).resolve().parents[2] / "models" / "vimd_epoch_3"
+USE_VIMD = VIMD_DIR.is_dir()
+USE_BEAM = USE_VIMD and (VIMD_DIR / "vimd_trigram.json.gz").is_file() and os.getenv("ASR_BEAM", "1") != "0"
 TARGET_SAMPLE_RATE = 16000
 
 
 # FFMPEG: uu tien PATH he thong, neu khong co thi thu duong dan user dang dung
 KNOWN_FFMPEG_DIRS = [
-    Path(
-        r"E:\ffmpeg-2026-09-07-git-ecc7eb519e-essentials_build\bin"
-    )
+    Path(__file__).resolve().parent,  # backend/ffmpeg.exe on user's computer
+    Path(r"E:\ASR_Project\web\backend"),  # Existing legacy installation
+    Path(r"E:\ffmpeg-2026-09-07-git-ecc7eb519e-essentials_build\bin"),
 ]
 
 if shutil.which("ffmpeg") is None:
     for folder in KNOWN_FFMPEG_DIRS:
-        if folder.exists():
+        if (folder / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")).is_file():
             os.environ["PATH"] = (
                 str(folder)
                 + os.pathsep
@@ -58,34 +52,11 @@ _model_lock = Lock()
 
 
 def _device():
+    import torch
     return torch.device(
         "cuda"
         if torch.cuda.is_available()
         else "cpu"
-    )
-
-
-def _load_whisper():
-    import whisper
-
-    return whisper.load_model(
-        WHISPER_MODEL_NAME
-    )
-
-
-def _load_phowhisper():
-    from transformers import pipeline
-
-    device_index = (
-        0
-        if torch.cuda.is_available()
-        else -1
-    )
-
-    return pipeline(
-        task="automatic-speech-recognition",
-        model=PHOWHISPER_MODEL_ID,
-        device=device_index
     )
 
 
@@ -95,13 +66,10 @@ def _load_wav2vec2():
         AutoModelForCTC
     )
 
-    processor = AutoProcessor.from_pretrained(
-        WAV2VEC2_MODEL_ID
-    )
-
+    source = VIMD_DIR if USE_VIMD else WAV2VEC2_MODEL_ID
+    processor = AutoProcessor.from_pretrained(source, local_files_only=USE_VIMD)
     model = AutoModelForCTC.from_pretrained(
-        WAV2VEC2_MODEL_ID,
-        use_safetensors=False
+        source, use_safetensors=USE_VIMD, local_files_only=USE_VIMD
     )
 
     device = _device()
@@ -111,9 +79,15 @@ def _load_wav2vec2():
     )
 
     model.eval()
+    decoder = None
+    if USE_BEAM:
+        from vimd_beam import VietnameseBeam
+
+        decoder = VietnameseBeam(VIMD_DIR)
 
     return {
         "processor": processor,
+        "decoder": decoder,
         "model": model,
         "device": device
     }
@@ -133,19 +107,9 @@ def get_model(model_key: str):
             f"[ASR] Loading model: {model_key}"
         )
 
-        if model_key == "whisper":
-            loaded = _load_whisper()
-
-        elif model_key == "phowhisper":
-            loaded = _load_phowhisper()
-
-        elif model_key == "wav2vec2":
-            loaded = _load_wav2vec2()
-
-        else:
-            raise ValueError(
-                f"Unsupported model: {model_key}"
-            )
+        if model_key != "wav2vec2":
+            raise ValueError(f"Unsupported model: {model_key}")
+        loaded = _load_wav2vec2()
 
         _model_cache[model_key] = loaded
 
@@ -154,58 +118,6 @@ def get_model(model_key: str):
         )
 
         return loaded
-
-
-def transcribe_whisper(audio_path: Path) -> str:
-
-    model = get_model(
-        "whisper"
-    )
-
-    result = model.transcribe(
-        str(audio_path),
-        language="vi",
-        fp16=False,
-        temperature=0,
-        condition_on_previous_text=False
-    )
-
-    return str(
-        result.get(
-            "text",
-            ""
-        )
-    ).strip()
-
-
-def transcribe_phowhisper(audio_path: Path) -> str:
-
-    asr = get_model(
-        "phowhisper"
-    )
-
-    output = asr(
-        str(audio_path),
-        generate_kwargs={
-            "language": "vi",
-            "task": "transcribe"
-        }
-    )
-
-    if isinstance(
-        output,
-        dict
-    ):
-        return str(
-            output.get(
-                "text",
-                ""
-            )
-        ).strip()
-
-    return str(
-        output
-    ).strip()
 
 
 def convert_to_wav_16k_mono(audio_path: Path) -> Path:
@@ -233,8 +145,10 @@ def convert_to_wav_16k_mono(audio_path: Path) -> Path:
         "-y",
         "-loglevel",
         "error",
+        "-protocol_whitelist", "file,pipe",
         "-i",
         str(audio_path),
+        "-vn", "-t", "14401",
         "-ac",
         "1",
         "-ar",
@@ -279,104 +193,75 @@ def convert_to_wav_16k_mono(audio_path: Path) -> Path:
         raise
 
 
-def transcribe_wav2vec2(audio_path: Path) -> str:
 
-    bundle = get_model(
-        "wav2vec2"
-    )
+_inference_lock = Lock()
 
-    converted_path = None
 
+def transcribe_samples(samples, preview=False):
+    import numpy as np
+    import torch
+
+    if len(samples) < 1600 or np.max(np.abs(samples)) < 0.001:
+        return ""
+    with _inference_lock, torch.inference_mode():
+        bundle = get_model("wav2vec2")
+        processor = bundle["processor"]
+        inputs = processor(samples, sampling_rate=TARGET_SAMPLE_RATE, return_tensors="pt")
+        logits = bundle["model"](**inputs.to(bundle["device"])).logits
+        if not preview and bundle["decoder"] is not None:
+            return bundle["decoder"].decode(logits[0].float().log_softmax(-1).cpu().numpy()).strip()
+        return processor.batch_decode(logits.argmax(-1).cpu())[0].strip()
+
+
+def segments(audio):
+    """Choose cuts at pauses, keeping memory bounded even for hours of speech."""
+    import numpy as np
+
+    rate = TARGET_SAMPLE_RATE
+    while audio.tell() < len(audio):
+        start = audio.tell()
+        samples = audio.read(18 * rate, dtype="float32")
+        frames = samples[:len(samples)//320*320].reshape(-1, 320)
+        levels = np.sqrt(np.mean(frames**2, axis=1))
+        if len(levels):
+            threshold = min(.01, max(.001, np.percentile(levels, 90) * .045))
+            silent = levels < threshold
+            edges = np.diff(np.r_[0, silent, 0])
+            for left, right in zip(np.where(edges == 1)[0], np.where(edges == -1)[0]):
+                if right-left >= 28 and left >= 60 and len(samples)-right*320 > 0:
+                    samples = samples[:(left+right)//2*320]
+                    break
+            else:
+                if audio.tell() < len(audio):
+                    quiet = np.convolve(levels[700:], np.ones(6), mode="valid")
+                    samples = samples[:(703+int(quiet.argmin()))*320]
+        audio.seek(start + len(samples))
+        yield samples, audio.tell()/len(audio)
+
+
+def transcribe_parts(path):
+    import soundfile as sf
+    wav = convert_to_wav_16k_mono(path)
     try:
-        # Browser MediaRecorder thuong tao WebM/Opus.
-        # Chuyen qua WAV PCM de tranh loi "Format not recognised".
-        converted_path = convert_to_wav_16k_mono(
-            audio_path
-        )
-
-        waveform, _ = librosa.load(
-            str(converted_path),
-            sr=TARGET_SAMPLE_RATE,
-            mono=True
-        )
-
-        waveform = np.asarray(
-            waveform,
-            dtype=np.float32
-        )
-
-        inputs = bundle[
-            "processor"
-        ](
-            waveform,
-            sampling_rate=TARGET_SAMPLE_RATE,
-            return_tensors="pt",
-            padding=True
-        )
-
-        input_values = inputs.input_values.to(
-            bundle["device"]
-        )
-
-        attention_mask = getattr(
-            inputs,
-            "attention_mask",
-            None
-        )
-
-        if attention_mask is not None:
-            attention_mask = attention_mask.to(
-                bundle["device"]
-            )
-
-        with torch.inference_mode():
-
-            outputs = bundle[
-                "model"
-            ](
-                input_values,
-                attention_mask=attention_mask
-            )
-
-        predicted_ids = torch.argmax(
-            outputs.logits,
-            dim=-1
-        )
-
-        prediction = bundle[
-            "processor"
-        ].batch_decode(
-            predicted_ids
-        )[0]
-
-        return str(
-            prediction
-        ).strip()
-
+        with sf.SoundFile(wav) as audio:
+            if len(audio) > TARGET_SAMPLE_RATE * 14400:
+                raise ValueError("Thời lượng tối đa là 4 giờ.")
+            if not len(audio):
+                raise ValueError("Tệp không có âm thanh.")
+            for samples, fraction in segments(audio):
+                yield {"raw": transcribe_samples(samples), "progress": fraction}
     finally:
-        if converted_path is not None:
-            try:
-                converted_path.unlink(
-                    missing_ok=True
-                )
-            except OSError:
-                pass
+        wav.unlink(missing_ok=True)
+
+
+def transcribe_wav2vec2(audio_path: Path) -> str:
+    return " ".join(p["raw"] for p in transcribe_parts(audio_path) if p["raw"])
 
 
 def transcribe_audio(
     audio_path: Path,
     model_key: str
 ) -> str:
-
-    if model_key == "whisper":
-        return transcribe_whisper(
-            audio_path
-        )
-
-    if model_key == "phowhisper":
-        return transcribe_phowhisper(
-            audio_path
-        )
 
     if model_key == "wav2vec2":
         return transcribe_wav2vec2(

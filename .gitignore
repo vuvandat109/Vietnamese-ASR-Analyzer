@@ -1,9 +1,13 @@
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
+.venv/
+venv/
 
 # Dataset lớn
-dataset/audio/
+dataset/audio/*
+!dataset/audio/.gitkeep
 *.mp3
 *.wav
 
@@ -16,3 +20,15 @@ dist/
 
 # Cache
 .cache/
+
+# Local runtime and downloaded binaries
+.venv/
+venv/
+web/backend/uploads/
+web/backend/ffmpeg.exe
+*.exe
+
+# Fresh evaluation output, generated only after real local inference
+dataset/evaluation_recheck/
+
+/models/vimd_epoch_3/

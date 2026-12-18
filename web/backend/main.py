@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 
 import json
+import hashlib
+from collections import OrderedDict
+from threading import Lock
 import os
 import tempfile
 import time
@@ -16,13 +19,18 @@ from fastapi.middleware.cors import CORSMiddleware
 
 
 from audio_analyzer import (
+    analyze_result,
+    normalize_sentence,
     word_alignment,
     simple_error_check,
     analyze_sentence_phoneme,
     calculate_score
 )
 
+from streaming import router as streaming_router
 from asr_runtime import (
+    USE_VIMD,
+    USE_BEAM,
     transcribe_audio,
     loaded_models
 )
@@ -39,6 +47,32 @@ if MAX_UPLOAD_MB <= 0:
     raise ValueError("MAX_UPLOAD_MB phải lớn hơn 0")
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
+# Cache only the transcription (never raw audio); scores are recalculated per
+# submitted ground truth. A bounded process-local cache prevents repeated CPU
+# inference when the user tests the same clip and model again.
+_ASR_RESPONSE_CACHE = OrderedDict()
+_ASR_RESPONSE_CACHE_LOCK = Lock()
+_ASR_RESPONSE_CACHE_LIMIT = 32
+
+
+def _cached_prediction(model, content):
+    key = (model, hashlib.sha256(content).hexdigest())
+    with _ASR_RESPONSE_CACHE_LOCK:
+        if key in _ASR_RESPONSE_CACHE:
+            _ASR_RESPONSE_CACHE.move_to_end(key)
+            return _ASR_RESPONSE_CACHE[key]
+    return None
+
+
+def _save_prediction(model, content, prediction):
+    key = (model, hashlib.sha256(content).hexdigest())
+    with _ASR_RESPONSE_CACHE_LOCK:
+        _ASR_RESPONSE_CACHE[key] = prediction
+        _ASR_RESPONSE_CACHE.move_to_end(key)
+        while len(_ASR_RESPONSE_CACHE) > _ASR_RESPONSE_CACHE_LIMIT:
+            _ASR_RESPONSE_CACHE.popitem(last=False)
+
+
 BASE_DIR = Path(
     os.getenv(
         "ASR_DATASET_DIR",
@@ -47,25 +81,16 @@ BASE_DIR = Path(
 )
 
 STAT_FILES = {
-    "whisper": BASE_DIR / "error_statistics_whisper.json",
-    "phowhisper": BASE_DIR / "error_statistics_phowhisper.json",
     "wav2vec2": BASE_DIR / "error_statistics_wav2vec2.json",
 }
-MODEL_COMPARISON_FILE = BASE_DIR / "model_comparison.json"
-
 ANALYSIS_FILES = {
-    "whisper": BASE_DIR / "sentence_analysis_whisper.json",
-    "phowhisper": BASE_DIR / "sentence_analysis_phowhisper.json",
     "wav2vec2": BASE_DIR / "sentence_analysis_wav2vec2.json",
 }
-
 MODEL_NAMES = {
-    "whisper": "Whisper base",
-    "phowhisper": "PhoWhisper base",
-    "wav2vec2": "Wav2Vec2 Vietnamese",
+    "wav2vec2": "Wav2Vec2 tiếng Việt",
 }
 
-DEFAULT_MODEL = "whisper"
+DEFAULT_MODEL = "wav2vec2"
 
 ALLOWED_ORIGINS = os.getenv(
     "CORS_ORIGINS",
@@ -103,6 +128,7 @@ app = FastAPI(
 
 AUDIO_DIR = BASE_DIR / "audio"
 
+app.include_router(streaming_router)
 app.mount(
     "/audio",
     StaticFiles(directory=AUDIO_DIR, check_dir=False),
@@ -125,23 +151,8 @@ app.add_middleware(
 _json_cache: dict[Path, tuple[float, Any]] = {}
 
 _indexes = {
-    "whisper": {
-        "src": None,
-        "items": [],
-        "by_audio": {}
-    },
-    "phowhisper": {
-        "src": None,
-        "items": [],
-        "by_audio": {}
-    },
-    "wav2vec2": {
-        "src": None,
-        "items": [],
-        "by_audio": {}
-    }
+    "wav2vec2": {"src": None, "items": [], "by_audio": {}},
 }
-
 
 # =====================================================
 # LOAD JSON
@@ -280,6 +291,10 @@ def _num(value) -> Optional[float]:
 
 @app.get("/")
 def home():
+    # Serve React on Render/Docker while retaining the local API landing route.
+    if FRONTEND_DIST and (FRONTEND_DIST / "index.html").is_file():
+        from fastapi.responses import FileResponse
+        return FileResponse(FRONTEND_DIST / "index.html")
 
     return {
         "message": "Vietnamese ASR Error Analyzer API",
@@ -323,7 +338,7 @@ def models():
 def statistics(
     model: str = Query(
         DEFAULT_MODEL,
-        pattern="^(whisper|phowhisper|wav2vec2)$"
+        pattern="^wav2vec2$"
     )
 ):
 
@@ -339,38 +354,20 @@ def statistics(
 
 
 # =====================================================
-# MODEL COMPARISON
-# =====================================================
-
-@app.get("/api/model-comparison")
-@app.get("/api/v1/analytics/model-comparison", tags=["Analytics"])
-def model_comparison():
-
-    data = load_json(
-        MODEL_COMPARISON_FILE
-    )
-
-    models = data.get(
-        "models",
-        []
-    )
-
-    best = data.get(
-        "best",
-        {}
-    )
-
-    return {
-        "models": models,
-        "best": best,
-        "total_models": len(models)
-    }
-
-
-
-# =====================================================
 # TEST NEW AUDIO
 # =====================================================
+
+@app.post("/api/v1/asr/compare", tags=["ASR"])
+def compare_text(reference: str = Form(...), prediction: str = Form(...)):
+    ref = normalize_sentence(reference)
+    hyp = normalize_sentence(prediction)
+    if not ref or not hyp:
+        raise HTTPException(400, "Cả hai văn bản cần có nội dung ngoài dấu câu.")
+    # Word alignment stores a dynamic programming matrix in memory.
+    if max(len(ref.split()), len(hyp.split())) > 1200:
+        raise HTTPException(413, "Hãy chia văn bản thành từng đoạn tối đa 1.200 từ.")
+    return analyze_result("", reference, prediction)
+
 
 @app.post("/api/test-audio")
 @app.post("/api/v1/asr/transcribe", tags=["ASR"])
@@ -450,11 +447,17 @@ async def test_audio(
 
         started = time.perf_counter()
 
-        prediction = await run_in_threadpool(
-            transcribe_audio,
-            temp_path,
-            model
-        )
+        cached_prediction = _cached_prediction(model, content)
+        cache_hit = cached_prediction is not None
+        if cache_hit:
+            prediction = cached_prediction
+        else:
+            prediction = await run_in_threadpool(
+                transcribe_audio,
+                temp_path,
+                model
+            )
+            _save_prediction(model, content, prediction)
 
         processing_seconds = (
             time.perf_counter()
@@ -466,11 +469,17 @@ async def test_audio(
             or ""
         ).strip()
 
+        display_name = MODEL_NAMES[model]
+        if USE_VIMD:
+            display_name = "Wav2Vec2 · ViMD Epoch 3"
+            if USE_BEAM:
+                display_name += " · Beam Search + LM"
         response = {
             "audio": filename,
             "model": model,
-            "model_name": MODEL_NAMES[model],
+            "model_name": display_name,
             "prediction": prediction,
+            "cached": cache_hit,
             "ground_truth": reference,
             "processing_seconds": round(
                 processing_seconds,
@@ -562,7 +571,7 @@ async def test_audio(
 def audio_list(
     model: str = Query(
         DEFAULT_MODEL,
-        pattern="^(whisper|phowhisper|wav2vec2)$"
+        pattern="^wav2vec2$"
     ),
 
     status: Optional[str] = Query(
@@ -621,6 +630,7 @@ def audio_list(
         "data": [
             {
                 "audio": x.get("audio"),
+                "audio_available": (AUDIO_DIR / Path(str(x.get("audio", ""))).name).is_file(),
                 "wer": x.get("wer"),
                 "cer": x.get("cer"),
                 "status": x["status"],
@@ -646,7 +656,7 @@ def audio_detail(
     audio: str,
     model: str = Query(
         DEFAULT_MODEL,
-        pattern="^(whisper|phowhisper|wav2vec2)$"
+        pattern="^wav2vec2$"
     )
 ):
 
@@ -664,7 +674,10 @@ def audio_detail(
             )
         )
 
-    return item
+    return {
+        **item,
+        "audio_available": (AUDIO_DIR / Path(str(item.get("audio", ""))).name).is_file(),
+    }
 
 
 # =====================================================
@@ -696,14 +709,12 @@ def ready():
         "audio_dir": AUDIO_DIR.is_dir(),
         "statistics": {key: path.is_file() for key, path in STAT_FILES.items()},
         "analysis": {key: path.is_file() for key, path in ANALYSIS_FILES.items()},
-        "model_comparison": MODEL_COMPARISON_FILE.is_file(),
     }
     ok = (
         checks["dataset_dir"]
         and checks["audio_dir"]
         and all(checks["statistics"].values())
         and all(checks["analysis"].values())
-        and checks["model_comparison"]
     )
     return JSONResponse(
         status_code=200 if ok else 503,
@@ -720,3 +731,11 @@ def system_info():
         "loaded_models": loaded_models(),
         "supported_audio": [".wav", ".mp3", ".m4a", ".flac", ".ogg", ".webm", ".aac"],
     }
+
+
+# The production Docker image includes the built React frontend. Serving it from
+# the same origin removes CORS setup and avoids a second Render paid service.
+# On local development, Vite serves the frontend separately as before.
+FRONTEND_DIST = Path(os.getenv("ASR_FRONTEND_DIST", "")).resolve() if os.getenv("ASR_FRONTEND_DIST") else None
+if FRONTEND_DIST and FRONTEND_DIST.is_dir() and (FRONTEND_DIST / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")

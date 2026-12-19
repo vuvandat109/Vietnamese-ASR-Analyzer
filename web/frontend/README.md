@@ -1,16 +1,38 @@
-# React + Vite
+# Giao diện VietVoice
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Ứng dụng React dùng Vite để chạy ở môi trường phát triển và đóng gói giao diện. Xem [README chính](../../README.md) để khởi động FastAPI, chuẩn bị FFmpeg và chọn mô hình.
 
-Currently, two official plugins are available:
+## Chạy giao diện
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Mở terminal ở thư mục `web/frontend` với Node.js 22.12 trở lên và npm.
 
-## React Compiler
+```bash
+npm ci
+npm run dev
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Mở [http://localhost:5173](http://localhost:5173). Mặc định giao diện gọi `http://127.0.0.1:8000`. Để đổi API, tạo `.env.local` trong thư mục này và đặt `VITE_API_URL=http://127.0.0.1:8001` nếu dùng API từ Docker Compose. Bỏ dấu gạch chéo cuối địa chỉ và khởi động lại Vite. Biến có tiền tố `VITE_` xuất hiện trong mã phía trình duyệt, vì vậy chỉ dùng giá trị công khai.
 
-## Expanding the ESLint configuration
+## Các tệp chính
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+| Tệp | Chức năng |
+| --- | --- |
+| [App.jsx](src/App.jsx) | Quản lý phiên, bản chép, lời chuẩn và yêu cầu đối chiếu |
+| [AudioInput.jsx](src/AudioInput.jsx) | Điều khiển micro, tạm dừng, phát lại và chọn tệp |
+| [speech.js](src/speech.js) | Gửi đoạn PCM, xử lý bản nháp và đọc luồng NDJSON |
+| [speech-pcm.js](public/speech-pcm.js) | Thu và chuyển đổi mẫu âm thanh trong AudioWorklet |
+| [Report.jsx](src/Report.jsx) | Hiển thị WER, CER, báo cáo từng câu và chi tiết lỗi |
+| [Library.jsx](src/Library.jsx) | Quản lý phiên đã lưu trên IndexedDB |
+| [referenceFile.js](src/referenceFile.js) | Đọc DOCX và TXT ở trình duyệt |
+| [downloadText.js](src/downloadText.js) và [subtitles.js](src/subtitles.js) | Xuất bản chép và phụ đề |
+
+## Kiểm tra trước khi gửi thay đổi
+
+```bash
+npm run lint
+npm run build
+```
+
+Bản build nằm trong `dist/`. Nếu không cấu hình `VITE_API_URL`, trình duyệt gọi API trên cùng địa chỉ với giao diện. Khi dùng Compose, [Nginx](nginx.conf) chuyển các yêu cầu `/api/` tới FastAPI.
+
+Thử lại ví dụ [đối chiếu hai câu](../../README.md) để kiểm tra kết nối API. Với thay đổi liên quan đến ghi âm, hãy thử thêm tạm dừng, tiếp tục, chốt bản chép và xuất SRT khi còn mốc thời gian.

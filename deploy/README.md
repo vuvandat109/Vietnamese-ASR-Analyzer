@@ -2,7 +2,7 @@
 
 [Ứng dụng VietVoice](https://vietvoice-vuvandat109.onrender.com/) · [Kiểm tra dịch vụ](https://vietvoice-vuvandat109.onrender.com/health)
 
-Bản Render dùng chung một dịch vụ cho React và FastAPI. ONNX Runtime chạy Wav2Vec2 trên CPU với một worker. Beam Search dùng Trigram để chốt bản chép. Bản này giới hạn yêu cầu tải tệp ở 50 MiB tính cả multipart. Bản Docker tại thư mục gốc dùng PyTorch và có cấu hình riêng.
+Bản Render dùng chung một dịch vụ cho React và FastAPI. ONNX Runtime chạy Wav2Vec2 trên CPU với một worker. Beam Search dùng Trigram để chốt bản chép. Bản này giới hạn yêu cầu tải tệp ở 50 MiB cho phần thân yêu cầu gửi trực tiếp tới /stream. Bản Docker tại thư mục gốc dùng PyTorch và có cấu hình riêng.
 
 ## Cấu trúc
 

@@ -32,3 +32,7 @@ web/backend/ffmpeg.exe
 dataset/evaluation_recheck/
 
 /models/vimd_epoch_3/
+deploy/.render-build*/
+**/weights.[01]
+*.onnx
+**/vimd_trigram.json.gz

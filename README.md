@@ -1,5 +1,7 @@
 # VietVoice — Nhận dạng tiếng Việt và phân tích lỗi
 
+[Website VietVoice](https://vietvoice-vuvandat109.onrender.com/) · [Triển khai Render và mô hình ONNX](deploy/README.md)
+
 Ứng dụng React và FastAPI sử dụng Wav2Vec2.
 
 - Ghi âm trực tiếp, tạm dừng, tiếp tục và xem bản chép khi đang nói. Dùng localhost hoặc HTTPS để cấp quyền micro.

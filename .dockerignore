@@ -23,3 +23,5 @@ dataset/smoke_test_three_models.json
 *.pth
 *.safetensors
 models/vimd_epoch_3/
+
+deploy/.render-build*/

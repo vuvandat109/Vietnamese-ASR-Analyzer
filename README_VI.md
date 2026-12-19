@@ -1,5 +1,7 @@
 # Docker cho do an Vietnamese ASR hien tai
 
+[Website VietVoice](https://vietvoice-vuvandat109.onrender.com/) · [Triển khai Render và mô hình ONNX](deploy/README.md)
+
 Goi nay la cac file de chep vao E:\ASR_Project, khong phai mot do an moi.
 Da giu main.py, asr_runtime.py, audio_analyzer.py, vietnamese_phoneme.py tu ban gui.
 Chi sua vietnamese_dictionary.py: bo duong dan E: co dinh, ho tro ASR_DATASET_DIR va ASR_DICTIONARY_FILE.
@@ -56,7 +58,7 @@ Dung Docker Compose nhu tren; cong chi bind localhost de reverse proxy/tunnel tr
 Can chon VPS, co quyen truy cap VPS, va chon ten mien/tunnel co dinh truoc buoc trien khai.
 Sau khi kiem tra tai nguyen RAM/CPU thuc te voi ca 3 model, tao named Cloudflare Tunnel tren VPS
 hoac reverse proxy HTTPS voi ten mien. Khong co token/mat khau VPS trong goi nay.
-Frontend chua duoc dong goi/deploy; link /docs la backend API.
+Bản Render phục vụ cả React và FastAPI. Xem hướng dẫn triển khai ở đầu trang.
 
 ## Van hanh
 Xem log: docker compose logs -f api
